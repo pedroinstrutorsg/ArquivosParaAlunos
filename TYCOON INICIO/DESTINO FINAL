@@ -4,6 +4,7 @@
 -- Local: dentro da peça DestinoFinal
 -- ========================================
 
+local Players = game:GetService("Players")
 local ServerScriptService = game:GetService("ServerScriptService")
 local Economia = require(ServerScriptService.Economia)
 
@@ -29,6 +30,11 @@ destino.Touched:Connect(function(hit)
 
 	-- só guarda o dinheiro se a base ainda tiver dono
 	if tycoon:GetAttribute("Dono") then
+		-- dinheiro extra do dono (botão de efeito)
+		local dono = Players:GetPlayerByUserId(tycoon:GetAttribute("Dono"))
+		local extra = dono and dono:GetAttribute("BonusDinheiro") or 0
+		valor = math.floor(valor * (1 + extra / 100) + 0.5)
+
 		Economia.adicionarAoArmazem(tycoon, valor)
 		print("Bloco vendido por " .. valor .. "! Armazém: " .. Economia.pegarArmazem(tycoon))
 	end
