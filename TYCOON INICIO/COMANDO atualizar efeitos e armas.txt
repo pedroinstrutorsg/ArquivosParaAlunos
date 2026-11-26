@@ -1,0 +1,1397 @@
+-- ========================================
+-- COMANDO: ATUALIZAR EFEITOS E ARMAS
+-- Atualiza os scripts da base, dos botões de efeito e do boneco de treino,
+-- coloca o ScriptAtaque novo em todas as armas (Tools), seja qual for o nome,
+-- mantém as configurações que já existem e cria os scripts que faltam.
+-- Como usar: salve o projeto, cole na Command Bar e aperte Enter (com o jogo parado).
+-- ========================================
+
+local ServerScriptService = game:GetService("ServerScriptService")
+local StarterPlayer = game:GetService("StarterPlayer")
+
+-- códigos novos
+local codigos = {}
+
+codigos.ataque = [==[
+-- ========================================
+-- SCRIPT: FERRAMENTA DE ATAQUE
+-- Ao clicar, a ferramenta dá um golpe; as partes escolhidas tiram vida dos outros jogadores.
+-- Local: dentro da Tool
+-- ========================================
+
+local Players = game:GetService("Players")
+local Debris = game:GetService("Debris")
+
+local ferramenta = script.Parent  -- a ferramenta
+
+-- CONFIGURAÇÕES
+local dano = 25              -- vida que cada golpe tira
+local velocidadeDeAtaque = 1.6 -- golpes por segundo (número maior = ataca mais rápido)
+local durabilidade = 30         -- quantos acertos a arma aguenta; em 0 ela quebra e some da mão
+local forcaDoEmpurrao = 30      -- força do empurrão em quem leva o golpe (0 = sem empurrão)
+local chanceDeCritico = 10      -- chance de golpe crítico, em porcentagem (0 a 100)
+local multiplicadorCritico = 2  -- quanto o golpe crítico multiplica o dano (2 = dobro)
+local partesQueDaoDano = {}  -- nomes das peças, unions ou models que dão dano (ex: {"Part", "Union"}); vazio = tudo menos o Handle
+local tamanho = 1            -- tamanho da ferramenta inteira (1 = normal, 2 = dobro, 0.5 = metade)
+local alturaNaMao = 0        -- sobe (número positivo) ou desce (número negativo) a ferramenta na mão, em studs
+local rotacaoX = 0           -- giro da ferramenta na mão no eixo X, em graus (inclina para a frente ou para trás)
+local rotacaoY = 0           -- giro da ferramenta na mão no eixo Y, em graus (vira de lado)
+local rotacaoZ = 0           -- giro da ferramenta na mão no eixo Z, em graus (deita para os lados)
+
+-- CONTROLE
+local atacando = false  -- se o golpe está acontecendo agora
+local atingidos = {}    -- quem já levou dano neste golpe
+local ganhouDurabilidade = false  -- se a durabilidade extra do jogador já foi somada
+
+-- devolve a melhoria que o jogador que segura a arma ganhou nos botões de efeito
+local function bonus(nome)
+	local jogador = Players:GetPlayerFromCharacter(ferramenta.Parent)
+	return jogador and jogador:GetAttribute(nome) or 0
+end
+
+-- muda o tamanho, a altura e a rotação da ferramenta (só uma vez; as cópias já vêm prontas)
+if not ferramenta:GetAttribute("Preparada") then
+	local handle = ferramenta:WaitForChild("Handle")
+	local centro = handle.CFrame
+
+	-- desliga as soldas para mexer nas peças
+	local soldas = {}
+	for _, objeto in ipairs(ferramenta:GetDescendants()) do
+		if objeto:IsA("WeldConstraint") and objeto.Enabled then
+			objeto.Enabled = false
+			table.insert(soldas, objeto)
+		end
+	end
+
+	-- aumenta ou diminui cada peça a partir do Handle
+	for _, peca in ipairs(ferramenta:GetDescendants()) do
+		if peca:IsA("BasePart") then
+			local posicao = centro:ToObjectSpace(peca.CFrame)
+			peca.Size = peca.Size * tamanho
+			peca.CFrame = centro * (posicao + posicao.Position * (tamanho - 1))
+		end
+	end
+
+	-- liga as soldas de novo
+	for _, solda in ipairs(soldas) do
+		solda.Enabled = true
+	end
+
+	-- pegada: onde a mão segura, rotação e altura
+	ferramenta.Grip = CFrame.new(ferramenta.Grip.Position * tamanho)
+		* CFrame.Angles(math.rad(rotacaoX), math.rad(rotacaoY), math.rad(rotacaoZ))
+		* CFrame.new(0, -alturaNaMao, 0)
+
+	ferramenta:SetAttribute("Preparada", true)
+end
+
+-- diz se a peça está na lista de partes que dão dano
+local function daDano(peca)
+	if #partesQueDaoDano == 0 then
+		return peca.Name ~= "Handle"
+	end
+	for _, nome in ipairs(partesQueDaoDano) do
+		local atual = peca
+		while atual and atual ~= ferramenta do
+			if atual.Name == nome then
+				return true
+			end
+			atual = atual.Parent
+		end
+	end
+	return false
+end
+
+-- solta as peças quando o jogador segura a ferramenta
+ferramenta.Equipped:Connect(function()
+	for _, peca in ipairs(ferramenta:GetDescendants()) do
+		if peca:IsA("BasePart") then
+			peca.Anchored = false
+		end
+	end
+
+	-- soma a durabilidade extra do jogador (só na primeira vez que ele segura)
+	if not ganhouDurabilidade then
+		ganhouDurabilidade = true
+		durabilidade = durabilidade + bonus("BonusDurabilidade")
+		ferramenta.ToolTip = "Durabilidade: " .. durabilidade
+	end
+end)
+
+-- mostra a durabilidade ao passar o mouse na arma
+ferramenta.ToolTip = "Durabilidade: " .. durabilidade
+
+-- golpe ao clicar
+ferramenta.Activated:Connect(function()
+	if atacando then return end
+	atacando = true
+	atingidos = {}
+
+	-- animação de golpe padrão do Roblox
+	local animacao = Instance.new("StringValue")
+	animacao.Name = "toolanim"
+	animacao.Value = "Slash"
+	animacao.Parent = ferramenta
+
+	task.wait(1 / math.max(velocidadeDeAtaque + bonus("BonusVelocidadeDeAtaque"), 0.1))
+	atacando = false
+end)
+
+-- empurra o jogador atingido para longe de quem bateu
+local function empurrar(personagem)
+	local forca = forcaDoEmpurrao + bonus("BonusEmpurrao")
+	if forca <= 0 then return end
+
+	local raiz = personagem:FindFirstChild("HumanoidRootPart")
+	local minhaRaiz = ferramenta.Parent:FindFirstChild("HumanoidRootPart")
+	if not raiz or not minhaRaiz then return end
+
+	local direcao = (raiz.Position - minhaRaiz.Position) * Vector3.new(1, 0, 1)
+	if direcao.Magnitude < 0.01 then return end
+
+	local anexo = Instance.new("Attachment")
+	anexo.Parent = raiz
+
+	local empurrao = Instance.new("LinearVelocity")
+	empurrao.Attachment0 = anexo
+	empurrao.MaxForce = math.huge
+	empurrao.VectorVelocity = direcao.Unit * forca + Vector3.new(0, forca * 0.4, 0)
+	empurrao.Parent = raiz
+
+	Debris:AddItem(empurrao, 0.2)
+	Debris:AddItem(anexo, 0.2)
+end
+
+-- veneno: tira vida do atingido a cada segundo, por alguns segundos
+local function envenenar(humanoid)
+	local venenoPorSegundo = bonus("BonusVeneno")
+	local tempo = bonus("BonusTempoDeVeneno")
+	if venenoPorSegundo <= 0 or tempo <= 0 then return end
+
+	task.spawn(function()
+		for _ = 1, math.floor(tempo) do
+			task.wait(1)
+			if humanoid.Parent and humanoid.Health > 0 then
+				humanoid:SetAttribute("TipoDeDano", "Veneno")
+				humanoid:TakeDamage(venenoPorSegundo)
+			end
+		end
+	end)
+end
+
+-- dá dano quando uma parte de dano encosta em outro jogador
+local function toque(hit)
+	if not atacando then return end
+
+	local personagem = hit.Parent
+	local humanoid = personagem and personagem:FindFirstChildOfClass("Humanoid")
+	local atingido = Players:GetPlayerFromCharacter(personagem)       -- jogador que levou o golpe
+	local dono = Players:GetPlayerFromCharacter(ferramenta.Parent)    -- jogador que segura a ferramenta
+
+	local ehBoneco = personagem and personagem:GetAttribute("BonecoDeTreino")  -- se acertou um boneco de treino
+
+	-- alvo: outro jogador ou um boneco de treino
+	if humanoid and personagem ~= ferramenta.Parent and ((atingido and atingido ~= dono) or ehBoneco) and not atingidos[humanoid] then
+		atingidos[humanoid] = true
+		-- golpe crítico: às vezes o dano é multiplicado
+		local danoDoGolpe = dano + bonus("BonusDano")
+		local critico = math.random(1, 100) <= chanceDeCritico + bonus("BonusChanceDeCritico")
+		if critico then
+			danoDoGolpe = danoDoGolpe * (multiplicadorCritico + bonus("BonusMultiplicadorCritico"))
+		end
+
+		-- defesa do jogador atingido: tira uma parte do dano (no máximo 90%)
+		if atingido then
+			local defesa = math.clamp(atingido:GetAttribute("BonusDefesa") or 0, 0, 90)
+			danoDoGolpe = danoDoGolpe * (1 - defesa / 100)
+		end
+
+		-- avisa o boneco de treino o tipo do golpe
+		if critico then
+			humanoid:SetAttribute("TipoDeDano", "Critico")
+		else
+			humanoid:SetAttribute("TipoDeDano", nil)
+		end
+		humanoid:TakeDamage(danoDoGolpe)
+		empurrar(personagem)
+		envenenar(humanoid)
+
+		local meuHumanoid = ferramenta.Parent:FindFirstChildOfClass("Humanoid")  -- quem está batendo
+
+		-- roubo de vida: quem bateu recupera parte do dano
+		local roubo = bonus("BonusRouboDeVida")
+		if meuHumanoid and roubo > 0 then
+			meuHumanoid.Health = math.min(meuHumanoid.Health + danoDoGolpe * roubo / 100, meuHumanoid.MaxHealth)
+		end
+
+		-- espinhos do jogador atingido: parte do dano volta para quem bateu
+		local espinhos = atingido and atingido:GetAttribute("BonusEspinhos") or 0
+		if meuHumanoid and espinhos > 0 then
+			meuHumanoid:TakeDamage(danoDoGolpe * espinhos / 100)
+		end
+
+		-- gasta a durabilidade (o boneco de treino não gasta); em 0 a arma quebra
+		if not ehBoneco then
+			durabilidade = durabilidade - 1
+			ferramenta.ToolTip = "Durabilidade: " .. durabilidade
+			if durabilidade <= 0 then
+				ferramenta:Destroy()
+			end
+		end
+	end
+end
+
+-- liga o toque em cada parte de dano
+for _, peca in ipairs(ferramenta:GetDescendants()) do
+	if peca:IsA("BasePart") and daDano(peca) then
+		peca.Touched:Connect(toque)
+	end
+end
+]==]
+
+codigos.destino = [==[
+-- ========================================
+-- SCRIPT: DESTINO FINAL
+-- Vende o bloco que encosta aqui e manda o valor para o armazém da base
+-- Local: dentro da peça DestinoFinal
+-- ========================================
+
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Economia = require(ServerScriptService.Economia)
+
+-- a peça do destino e a base onde ele está
+local destino = script.Parent
+local tycoon = Economia.acharTycoon(destino)
+
+-- ========================================
+-- CONFIGURAÇÕES DO DESTINO
+-- ========================================
+local tempoAteSumir = 1  -- segundos entre o bloco tocar e sumir
+
+-- vende o bloco que encostou
+destino.Touched:Connect(function(hit)
+	local valor = hit:GetAttribute("Valor")
+	if not valor then return end
+
+	-- tira a etiqueta para o bloco não ser vendido 2x
+	hit:SetAttribute("Valor", nil)
+
+	task.wait(tempoAteSumir)
+	hit:Destroy()
+
+	-- só guarda o dinheiro se a base ainda tiver dono
+	if tycoon:GetAttribute("Dono") then
+		-- dinheiro extra do dono (botão de efeito)
+		local dono = Players:GetPlayerByUserId(tycoon:GetAttribute("Dono"))
+		local extra = dono and dono:GetAttribute("BonusDinheiro") or 0
+		valor = math.floor(valor * (1 + extra / 100) + 0.5)
+
+		Economia.adicionarAoArmazem(tycoon, valor)
+		print("Bloco vendido por " .. valor .. "! Armazém: " .. Economia.pegarArmazem(tycoon))
+	end
+end)
+]==]
+
+codigos.gerador = [==[
+-- ========================================
+-- SCRIPT: GERADOR (DROPPER)
+-- Cria um bloco a cada X segundos embaixo do gerador
+-- Local: dentro da peça Gerador
+-- ========================================
+
+local ServerStorage = game:GetService("ServerStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Players = game:GetService("Players")
+local Economia = require(ServerScriptService.Economia)
+
+-- a própria peça do gerador
+local gerador = script.Parent
+local tycoon = Economia.acharTycoon(gerador)  -- a base onde o gerador está
+
+-- ========================================
+-- CONFIGURAÇÕES DO GERADOR
+-- ========================================
+local tipoDeBloco = "BlocoComum"  -- nome do molde dentro de ServerStorage.Blocos
+local intervaloCriacao = 3        -- segundos entre cada bloco
+local blocoDaSorte = "BlocoRaro"  -- bloco que pode sair com a melhoria de sorte do dono
+
+-- pega o molde do bloco escolhido
+local molde = ServerStorage.Blocos:WaitForChild(tipoDeBloco)
+local moldeDaSorte = ServerStorage.Blocos:FindFirstChild(blocoDaSorte)
+
+-- ========================================
+-- FUNÇÃO: cria um bloco novo embaixo do gerador
+-- ========================================
+local function criarBloco()
+	-- sorte do dono: chance de sair o bloco da sorte
+	local escolhido = molde
+	local dono = tycoon and Players:GetPlayerByUserId(tycoon:GetAttribute("Dono") or 0)
+	local sorte = dono and dono:GetAttribute("BonusSorte") or 0
+	if moldeDaSorte and math.random(1, 100) <= sorte then
+		escolhido = moldeDaSorte
+	end
+
+	local bloco = escolhido:Clone() -- faz uma cópia do molde
+
+	-- posiciona logo abaixo do gerador
+	local distancia = gerador.Size.Y / 2 + bloco.Size.Y / 2 + 0.5
+	bloco.CFrame = gerador.CFrame * CFrame.new(0, -distancia, 0)
+
+	bloco.Anchored = false -- deixa a física agir (o bloco cai)
+	bloco.Parent = workspace -- coloca no mundo, e o script Bloco começa a rodar
+
+	-- o servidor controla a física do bloco (evita que ele "trema")
+	bloco:SetNetworkOwner(nil)
+end
+
+-- ========================================
+-- LOOP INFINITO: cria blocos para sempre
+-- ========================================
+while true do
+	task.wait(intervaloCriacao)
+
+	-- só gera se o gerador já foi comprado
+	-- (o botão deixa a peça visível ao comprar)
+	if gerador.Transparency < 1 then
+		criarBloco()
+	end
+end
+]==]
+
+codigos.laser = [==[
+-- ========================================
+-- SCRIPT: PORTA LASER
+-- A alavanca liga e desliga os lasers da pasta.
+-- Laser ligado mata quem não é o dono da base.
+-- Local: dentro da pasta PortaLaser
+-- IMPORTANTE: a alavanca precisa se chamar "Alavanca";
+-- qualquer outra peça da pasta é laser
+-- ========================================
+
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Economia = require(ServerScriptService.Economia)
+
+-- pasta da porta, alavanca e base onde ela está
+local pasta = script.Parent
+local alavanca = pasta:WaitForChild("Alavanca")
+local tycoon = Economia.acharTycoon(pasta)
+
+-- ========================================
+-- CONFIGURAÇÕES DA PORTA
+-- ========================================
+local comecaLigado = false                      -- estado do laser quando o jogo começa
+local apenasDonoUsa = true                      -- só o dono da base usa a alavanca
+local corLigado = Color3.fromRGB(0, 255, 0)     -- cor da alavanca com o laser ligado
+local corDesligado = Color3.fromRGB(255, 0, 0)  -- cor da alavanca com o laser desligado
+local transparenciaLigado = 0.3                 -- transparência do laser ligado (0 = sólido, 1 = invisível)
+local transparenciaDesligado = 1                -- transparência do laser desligado
+local distanciaInteracao = 8                    -- distância para aparecer a tecla E
+
+-- ========================================
+-- VARIÁVEIS DE CONTROLE
+-- ========================================
+local ligado = false        -- estado atual do laser
+local lasers = {}           -- peças que são laser
+local efeitosLaser = {}     -- partículas e luzes dos lasers
+local efeitosAlavanca = {}  -- partículas e luzes da alavanca
+
+-- tipos de efeito que ligam e desligam
+local tiposDeEfeito = { "ParticleEmitter", "Light", "Beam", "Trail", "Fire", "Smoke", "Sparkles" }
+
+-- botão de interação da alavanca
+local prompt = alavanca:FindFirstChildWhichIsA("ProximityPrompt") or Instance.new("ProximityPrompt")
+prompt.ObjectText = "Porta laser"
+prompt.KeyboardKeyCode = Enum.KeyCode.E
+prompt.HoldDuration = 0
+prompt.MaxActivationDistance = distanciaInteracao
+prompt.RequiresLineOfSight = false
+prompt.Parent = alavanca
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- diz se o jogador é o dono da base
+local function ehDono(jogador)
+	return tycoon ~= nil and Economia.ehDono(tycoon, jogador)
+end
+
+-- diz se o objeto é um efeito (partícula, luz, fogo...)
+local function ehEfeito(objeto)
+	for _, tipo in ipairs(tiposDeEfeito) do
+		if objeto:IsA(tipo) then
+			return true
+		end
+	end
+	return false
+end
+
+-- pinta um efeito da alavanca com a cor escolhida
+local function pintarEfeito(efeito, cor)
+	if efeito:IsA("Light") or efeito:IsA("Fire") or efeito:IsA("Smoke") then
+		efeito.Color = cor
+	elseif efeito:IsA("Sparkles") then
+		efeito.SparkleColor = cor
+	else
+		efeito.Color = ColorSequence.new(cor)
+	end
+end
+
+-- liga ou desliga o laser e muda a cor da alavanca
+local function definirEstado(novoEstado)
+	ligado = novoEstado
+
+	local cor = corDesligado
+	if ligado then
+		cor = corLigado
+		prompt.ActionText = "Desligar laser"
+	else
+		prompt.ActionText = "Ligar laser"
+	end
+
+	alavanca.Color = cor
+	for _, efeito in ipairs(efeitosAlavanca) do
+		pintarEfeito(efeito, cor)
+	end
+
+	for _, laser in ipairs(lasers) do
+		if ligado then
+			laser.Transparency = transparenciaLigado
+		else
+			laser.Transparency = transparenciaDesligado
+		end
+	end
+
+	for _, efeito in ipairs(efeitosLaser) do
+		efeito.Enabled = ligado
+	end
+end
+
+-- mata quem encosta no laser ligado, menos o dono
+local function tocarLaser(hit)
+	if not ligado then return end
+
+	local personagem = hit.Parent
+	local humanoid = personagem and personagem:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return end
+
+	local jogador = Players:GetPlayerFromCharacter(personagem)
+	if jogador and ehDono(jogador) then return end
+
+	-- quem pegou a imunidade ao laser nos botões de efeito também passa
+	if jogador and (jogador:GetAttribute("BonusImuneAoLaser") or 0) > 0 then return end
+
+	humanoid.Health = 0
+end
+
+-- ========================================
+-- QUANDO O JOGO COMEÇA
+-- ========================================
+
+-- separa os lasers, os efeitos dos lasers e os efeitos da alavanca
+for _, objeto in ipairs(pasta:GetDescendants()) do
+	local daAlavanca = objeto == alavanca or objeto:IsDescendantOf(alavanca)
+
+	if objeto:IsA("BasePart") and not daAlavanca then
+		objeto.Anchored = true
+		objeto.CanCollide = false
+		objeto.CanTouch = true
+		objeto.Touched:Connect(tocarLaser)
+		table.insert(lasers, objeto)
+	elseif ehEfeito(objeto) and daAlavanca then
+		table.insert(efeitosAlavanca, objeto)
+	elseif ehEfeito(objeto) then
+		table.insert(efeitosLaser, objeto)
+	end
+end
+
+-- liga ou desliga quando alguém aperta E na alavanca
+prompt.Triggered:Connect(function(jogador)
+	if apenasDonoUsa and tycoon and not ehDono(jogador) then return end
+	definirEstado(not ligado)
+end)
+
+-- volta ao estado inicial quando a base troca de dono
+if tycoon then
+	tycoon:GetAttributeChangedSignal("Dono"):Connect(function()
+		definirEstado(comecaLigado)
+	end)
+end
+
+definirEstado(comecaLigado)
+]==]
+
+codigos.botao = [==[
+-- ========================================
+-- SCRIPT: BOTÃO DE EFEITO
+-- Dá melhorias ao jogador que toca no botão.
+-- Local: dentro da peça do botão
+-- ========================================
+
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Economia = require(ServerScriptService.Economia)
+
+local botao = script.Parent  -- a peça do botão
+
+-- ========================================
+-- CONFIGURAÇÕES DO BOTÃO
+-- ========================================
+local nomeDoEfeito = "Efeito"    -- nome que aparece em cima do botão
+local descricao = ""             -- frase curta embaixo do nome ("" = sem frase)
+local preco = 0                  -- quanto custa (0 = grátis, e o preço não aparece)
+local duracao = 0                -- segundos que o efeito dura (0 = até o jogador sair do jogo)
+local cooldown = 10              -- segundos de espera depois de pegar, até poder pegar de novo
+local acumulativo = true         -- true: pegar de novo soma mais um efeito igual; false: só um de cada vez
+local maximoDeAcumulos = 0       -- até quantos podem somar quando é acumulativo (0 = sem limite)
+local corDoTexto = Color3.fromRGB(255, 255, 255)  -- cor do texto em cima do botão
+
+-- ========================================
+-- MELHORIAS DO JOGADOR (0 ou false = não muda; número negativo diminui)
+-- ========================================
+local tamanho = 0                -- tamanho do jogador (0.5 = 50% maior, -0.3 = 30% menor)
+local velocidade = 0             -- soma na velocidade de andar (normal = 16)
+local pulo = 0                   -- soma na força do pulo (normal = 50)
+local vidaMaxima = 0             -- soma na vida máxima (normal = 100)
+local vidasExtras = 0            -- vidas extras: em vez de morrer, o jogador volta com metade da vida
+local regeneracao = 0            -- vida que o jogador recupera a cada segundo
+local defesa = 0                 -- porcentagem de dano a menos que o jogador recebe (20 = 20% a menos)
+local espinhos = 0               -- porcentagem do dano recebido que volta para quem bateu
+local gravidadeBaixa = 0         -- porcentagem de gravidade a menos (50 = cai e pula como na Lua)
+local pulosExtras = 0            -- pulos a mais no ar (1 = pulo duplo)
+local invisivel = false          -- true: o jogador fica invisível
+local imuneAoLaser = false       -- true: o laser das outras bases não mata o jogador
+local rastro = false             -- true: deixa um rastro brilhante atrás do jogador
+
+-- ========================================
+-- MELHORIAS DAS ARMAS (somam nas configurações de qualquer arma que o jogador usar)
+-- ========================================
+local dano = 0                   -- soma no dano de cada golpe
+local velocidadeDeAtaque = 0     -- soma nos golpes por segundo
+local durabilidade = 0           -- soma na durabilidade das armas que o jogador pegar
+local forcaDoEmpurrao = 0        -- soma na força do empurrão
+local chanceDeCritico = 0        -- soma na chance de golpe crítico (em %)
+local multiplicadorCritico = 0   -- soma no multiplicador do golpe crítico
+local rouboDeVida = 0            -- porcentagem do dano dado que volta como vida para quem bateu
+local veneno = 0                 -- vida que o golpe tira a cada segundo depois de acertar
+local tempoDeVeneno = 0          -- quantos segundos o veneno dura
+
+-- ========================================
+-- MELHORIAS DA BASE DO JOGADOR
+-- ========================================
+local dinheiroExtra = 0          -- porcentagem a mais no valor dos blocos vendidos (100 = dobro)
+local ima = false                -- true: o dinheiro do armazém vai sozinho para o jogador
+local sorte = 0                  -- chance (em %) de o gerador soltar um bloco raro
+
+-- ========================================
+-- VARIÁVEIS DE CONTROLE
+-- ========================================
+local ativos = {}    -- quantos deste efeito cada jogador tem agora
+local esperando = {} -- jogadores esperando o cooldown acabar
+
+-- transforma true/false em 1/0 para poder somar
+local function numero(valor)
+	if valor == true then
+		return 1
+	elseif valor == false then
+		return 0
+	end
+	return valor
+end
+
+-- cada melhoria e o nome em que ela fica guardada no jogador
+local melhorias = {
+	BonusTamanho = numero(tamanho),
+	BonusVelocidade = numero(velocidade),
+	BonusPulo = numero(pulo),
+	BonusVida = numero(vidaMaxima),
+	VidasExtras = numero(vidasExtras),
+	BonusRegeneracao = numero(regeneracao),
+	BonusDefesa = numero(defesa),
+	BonusEspinhos = numero(espinhos),
+	BonusGravidade = numero(gravidadeBaixa),
+	BonusPulosExtras = numero(pulosExtras),
+	BonusInvisivel = numero(invisivel),
+	BonusImuneAoLaser = numero(imuneAoLaser),
+	BonusRastro = numero(rastro),
+	BonusDano = numero(dano),
+	BonusVelocidadeDeAtaque = numero(velocidadeDeAtaque),
+	BonusDurabilidade = numero(durabilidade),
+	BonusEmpurrao = numero(forcaDoEmpurrao),
+	BonusChanceDeCritico = numero(chanceDeCritico),
+	BonusMultiplicadorCritico = numero(multiplicadorCritico),
+	BonusRouboDeVida = numero(rouboDeVida),
+	BonusVeneno = numero(veneno),
+	BonusTempoDeVeneno = numero(tempoDeVeneno),
+	BonusDinheiro = numero(dinheiroExtra),
+	BonusIma = numero(ima),
+	BonusSorte = numero(sorte),
+}
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- cria o texto com o nome, a frase e o preço em cima do botão
+local function criarTexto()
+	local placa = Instance.new("BillboardGui")
+	placa.Name = "TextoEfeito"
+	placa.Size = UDim2.new(0, 160, 0, 60)
+	placa.StudsOffset = Vector3.new(0, 3, 0)
+	placa.MaxDistance = 50
+	placa.Parent = botao
+
+	local texto = Instance.new("TextLabel")
+	texto.Size = UDim2.new(1, 0, 1, 0)
+	texto.BackgroundTransparency = 1
+	texto.TextScaled = true
+	texto.Font = Enum.Font.GothamBold
+	texto.TextColor3 = corDoTexto
+	texto.TextStrokeTransparency = 0
+	texto.Parent = placa
+
+	local linhas = { nomeDoEfeito }
+	if descricao ~= "" then
+		table.insert(linhas, descricao)
+	end
+	if preco > 0 then
+		table.insert(linhas, "$" .. preco)
+	end
+	texto.Text = table.concat(linhas, "\n")
+end
+
+-- soma (sinal = 1) ou tira (sinal = -1) as melhorias do jogador
+local function aplicar(jogador, sinal)
+	for nome, valor in pairs(melhorias) do
+		if valor ~= 0 then
+			local novo = (jogador:GetAttribute(nome) or 0) + valor * sinal
+			if nome == "VidasExtras" then
+				novo = math.max(novo, 0)
+			end
+			jogador:SetAttribute(nome, novo)
+		end
+	end
+end
+
+-- diz se o jogador pode pegar o efeito agora
+local function podePegar(jogador)
+	if esperando[jogador] then
+		return false
+	end
+	local quantos = ativos[jogador] or 0
+	if not acumulativo and quantos > 0 then
+		return false
+	end
+	if acumulativo and maximoDeAcumulos > 0 and quantos >= maximoDeAcumulos then
+		return false
+	end
+	return true
+end
+
+-- dá o efeito para quem tocar no botão
+local function tocar(hit)
+	local jogador = Players:GetPlayerFromCharacter(hit.Parent)
+	if not jogador or not podePegar(jogador) then return end
+
+	-- confere o dinheiro
+	local carteira = Economia.carteiras[jogador.UserId] or 0
+	if carteira < preco then
+		print(jogador.Name .. " não tem dinheiro para " .. nomeDoEfeito)
+		return
+	end
+
+	Economia.carteiras[jogador.UserId] = carteira - preco
+	ativos[jogador] = (ativos[jogador] or 0) + 1
+	aplicar(jogador, 1)
+	print(jogador.Name .. " pegou o efeito " .. nomeDoEfeito)
+
+	-- efeito com tempo: tira depois da duração
+	if duracao > 0 then
+		task.delay(duracao, function()
+			if jogador.Parent then
+				aplicar(jogador, -1)
+				ativos[jogador] = math.max((ativos[jogador] or 1) - 1, 0)
+				print("O efeito " .. nomeDoEfeito .. " de " .. jogador.Name .. " acabou")
+			end
+		end)
+	end
+
+	-- cooldown: espera antes de poder pegar de novo
+	esperando[jogador] = true
+	task.wait(cooldown)
+	esperando[jogador] = nil
+end
+
+-- ========================================
+-- QUANDO O JOGO COMEÇA
+-- ========================================
+criarTexto()
+botao.Touched:Connect(tocar)
+
+-- esquece o jogador que saiu do jogo
+Players.PlayerRemoving:Connect(function(jogador)
+	ativos[jogador] = nil
+	esperando[jogador] = nil
+end)
+]==]
+
+codigos.boneco = [==[
+-- ========================================
+-- SCRIPT: BONECO DE TREINO
+-- Leva dano das armas, mostra o dano em cima dele e nunca morre.
+-- Local: dentro do Model do boneco (junto com o Humanoid)
+-- ========================================
+
+local Debris = game:GetService("Debris")
+local TweenService = game:GetService("TweenService")
+
+local boneco = script.Parent                       -- o modelo do boneco
+local humanoid = boneco:WaitForChild("Humanoid")   -- a vida do boneco
+local cabeca = boneco:WaitForChild("Head")         -- onde os números aparecem
+
+-- ========================================
+-- CONFIGURAÇÕES
+-- ========================================
+local vidaDoBoneco = 1000                          -- vida máxima do boneco
+local tempoParaCurar = 3                           -- segundos sem levar golpe até a vida voltar cheia
+local tempoDoNumero = 1                            -- segundos que cada número de dano fica na tela
+local alturaDoNumero = 3                           -- quanto o número sobe enquanto some
+local tamanhoDoNumero = 1                          -- tamanho do número (1 = normal, 2 = dobro)
+local corNormal = Color3.fromRGB(255, 255, 255)    -- cor do dano normal
+local corCritico = Color3.fromRGB(255, 60, 60)     -- cor do dano crítico
+local corVeneno = Color3.fromRGB(80, 255, 80)      -- cor do dano de veneno
+local mostrarDanoTotal = true                      -- true: mostra a soma dos danos da sequência de golpes
+
+-- ========================================
+-- VARIÁVEIS DE CONTROLE
+-- ========================================
+local vidaAnterior = vidaDoBoneco  -- vida antes do último golpe
+local danoTotal = 0                -- soma dos danos desde a última cura
+local ultimoGolpe = 0              -- momento do último golpe
+local textoTotal = nil             -- texto do dano total
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- deixa o número com no máximo 1 casa depois da vírgula
+local function arredondar(valor)
+	return math.floor(valor * 10 + 0.5) / 10
+end
+
+-- cria o texto do dano total em cima da cabeça
+local function criarTotal()
+	local placa = Instance.new("BillboardGui")
+	placa.Name = "DanoTotal"
+	placa.Size = UDim2.new(0, 160, 0, 30)
+	placa.StudsOffset = Vector3.new(0, 2, 0)
+	placa.Parent = cabeca
+
+	textoTotal = Instance.new("TextLabel")
+	textoTotal.Size = UDim2.new(1, 0, 1, 0)
+	textoTotal.BackgroundTransparency = 1
+	textoTotal.TextScaled = true
+	textoTotal.Font = Enum.Font.GothamBold
+	textoTotal.TextColor3 = Color3.fromRGB(255, 220, 0)
+	textoTotal.TextStrokeTransparency = 0
+	textoTotal.Text = ""
+	textoTotal.Parent = placa
+end
+
+-- mostra um número de dano que sobe e some
+local function mostrarNumero(valor, tipo)
+	local placa = Instance.new("BillboardGui")
+	placa.Size = UDim2.new(0, 120 * tamanhoDoNumero, 0, 40 * tamanhoDoNumero)
+	placa.StudsOffset = Vector3.new(math.random(-10, 10) / 10, 3.5, 0)
+	placa.AlwaysOnTop = true
+	placa.Parent = cabeca
+
+	local texto = Instance.new("TextLabel")
+	texto.Size = UDim2.new(1, 0, 1, 0)
+	texto.BackgroundTransparency = 1
+	texto.TextScaled = true
+	texto.Font = Enum.Font.GothamBold
+	texto.TextStrokeTransparency = 0
+	texto.Parent = placa
+
+	if tipo == "Critico" then
+		texto.Text = "CRÍTICO! " .. valor
+		texto.TextColor3 = corCritico
+	elseif tipo == "Veneno" then
+		texto.Text = tostring(valor)
+		texto.TextColor3 = corVeneno
+	else
+		texto.Text = tostring(valor)
+		texto.TextColor3 = corNormal
+	end
+
+	-- sobe e fica transparente
+	local info = TweenInfo.new(tempoDoNumero)
+	TweenService:Create(placa, info, { StudsOffset = placa.StudsOffset + Vector3.new(0, alturaDoNumero, 0) }):Play()
+	TweenService:Create(texto, info, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+	Debris:AddItem(placa, tempoDoNumero)
+end
+
+-- volta a vida cheia e zera o total
+local function curar()
+	humanoid.Health = humanoid.MaxHealth
+	vidaAnterior = humanoid.Health
+	danoTotal = 0
+	if textoTotal then
+		textoTotal.Text = ""
+	end
+end
+
+-- ========================================
+-- QUANDO O JOGO COMEÇA
+-- ========================================
+
+-- marca o boneco para as armas poderem bater nele
+boneco:SetAttribute("BonecoDeTreino", true)
+
+humanoid.MaxHealth = vidaDoBoneco
+humanoid.Health = vidaDoBoneco
+humanoid.BreakJointsOnDeath = false
+humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+
+if mostrarDanoTotal then
+	criarTotal()
+end
+
+-- mostra o dano sempre que a vida diminui
+humanoid.HealthChanged:Connect(function(vida)
+	local dano = vidaAnterior - vida
+
+	if dano > 0 then
+		mostrarNumero(arredondar(dano), humanoid:GetAttribute("TipoDeDano"))
+		humanoid:SetAttribute("TipoDeDano", nil)
+
+		danoTotal = danoTotal + dano
+		if textoTotal then
+			textoTotal.Text = "Total: " .. arredondar(danoTotal)
+		end
+
+		-- cura depois de um tempo sem levar golpe
+		ultimoGolpe = ultimoGolpe + 1
+		local esteGolpe = ultimoGolpe
+		task.delay(tempoParaCurar, function()
+			if ultimoGolpe == esteGolpe then
+				curar()
+			end
+		end)
+	end
+
+	-- o boneco nunca morre
+	if humanoid.Health <= 0 then
+		humanoid.Health = humanoid.MaxHealth
+	end
+
+	vidaAnterior = humanoid.Health
+end)
+]==]
+
+codigos.efeitosJogador = [==[
+-- ========================================
+-- SCRIPT: EFEITOS DO JOGADOR
+-- Coloca no personagem as melhorias dos botões de efeito:
+-- tamanho, velocidade, pulo, vida, vidas extras, regeneração,
+-- gravidade baixa, invisibilidade, rastro e ímã de dinheiro.
+-- Local: ServerScriptService
+-- ========================================
+
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Economia = require(ServerScriptService.Economia)
+
+-- ========================================
+-- CONFIGURAÇÕES
+-- ========================================
+local velocidadeNormal = 16      -- velocidade de andar sem melhorias
+local puloNormal = 50            -- força do pulo sem melhorias
+local vidaNormal = 100           -- vida máxima sem melhorias
+local tamanhoMinimo = 0.3        -- menor tamanho que o jogador pode ficar
+local tamanhoMaximo = 4          -- maior tamanho que o jogador pode ficar
+local vidaAoReviver = 0.5        -- quanto da vida volta ao usar uma vida extra (0.5 = metade)
+local gravidadeMaxima = 90       -- maior porcentagem de gravidade a menos
+local intervaloDoIma = 1         -- segundos entre cada coleta do ímã
+local corDoRastro = Color3.fromRGB(0, 200, 255)  -- cor do rastro brilhante
+local tempoDoRastro = 0.5        -- segundos que o rastro fica no ar
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- devolve uma melhoria guardada no jogador (0 se ele não tiver)
+local function bonus(jogador, nome)
+	return jogador:GetAttribute(nome) or 0
+end
+
+-- deixa o personagem invisível ou visível (a arma na mão continua aparecendo)
+local function mudarVisibilidade(personagem, humanoid, invisivel)
+	for _, peca in ipairs(personagem:GetDescendants()) do
+		local podeSumir = (peca:IsA("BasePart") or peca:IsA("Decal")) and peca.Name ~= "HumanoidRootPart"
+		if podeSumir and not peca:FindFirstAncestorOfClass("Tool") then
+			if invisivel then
+				if peca:GetAttribute("TransparenciaOriginal") == nil then
+					peca:SetAttribute("TransparenciaOriginal", peca.Transparency)
+				end
+				peca.Transparency = 1
+			elseif peca:GetAttribute("TransparenciaOriginal") ~= nil then
+				peca.Transparency = peca:GetAttribute("TransparenciaOriginal")
+				peca:SetAttribute("TransparenciaOriginal", nil)
+			end
+		end
+	end
+
+	if invisivel then
+		humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	else
+		humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+	end
+end
+
+-- coloca ou tira a força que diminui a gravidade do jogador
+local function mudarGravidade(jogador, raiz)
+	local porcentagem = math.clamp(bonus(jogador, "BonusGravidade"), 0, gravidadeMaxima)
+	local forca = raiz:FindFirstChild("GravidadeBaixa")
+
+	if porcentagem > 0 then
+		if not forca then
+			local anexo = Instance.new("Attachment")
+			anexo.Name = "AnexoGravidade"
+			anexo.Parent = raiz
+
+			forca = Instance.new("VectorForce")
+			forca.Name = "GravidadeBaixa"
+			forca.Attachment0 = anexo
+			forca.RelativeTo = Enum.ActuatorRelativeTo.World
+			forca.ApplyAtCenterOfMass = true
+			forca.Parent = raiz
+		end
+		forca.Force = Vector3.new(0, raiz.AssemblyMass * workspace.Gravity * porcentagem / 100, 0)
+	elseif forca then
+		forca.Attachment0:Destroy()
+		forca:Destroy()
+	end
+end
+
+-- coloca ou tira o rastro brilhante
+local function mudarRastro(jogador, raiz)
+	local rastro = raiz:FindFirstChild("Rastro")
+
+	if bonus(jogador, "BonusRastro") > 0 then
+		if not rastro then
+			local cima = Instance.new("Attachment")
+			cima.Name = "RastroCima"
+			cima.Position = Vector3.new(0, 1, 0)
+			cima.Parent = raiz
+
+			local baixo = Instance.new("Attachment")
+			baixo.Name = "RastroBaixo"
+			baixo.Position = Vector3.new(0, -1, 0)
+			baixo.Parent = raiz
+
+			rastro = Instance.new("Trail")
+			rastro.Name = "Rastro"
+			rastro.Attachment0 = cima
+			rastro.Attachment1 = baixo
+			rastro.Color = ColorSequence.new(corDoRastro)
+			rastro.LightEmission = 1
+			rastro.Lifetime = tempoDoRastro
+			rastro.Transparency = NumberSequence.new(0.2, 1)
+			rastro.Parent = raiz
+		end
+	elseif rastro then
+		rastro.Attachment0:Destroy()
+		rastro.Attachment1:Destroy()
+		rastro:Destroy()
+	end
+end
+
+-- coloca todas as melhorias no personagem
+local function atualizar(jogador)
+	local personagem = jogador.Character
+	local humanoid = personagem and personagem:FindFirstChildOfClass("Humanoid")
+	local raiz = personagem and personagem:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not raiz or humanoid.Health <= 0 then return end
+
+	-- tamanho
+	local escala = math.clamp(1 + bonus(jogador, "BonusTamanho"), tamanhoMinimo, tamanhoMaximo)
+	if math.abs(personagem:GetScale() - escala) > 0.01 then
+		personagem:ScaleTo(escala)
+	end
+
+	-- velocidade e pulo
+	humanoid.WalkSpeed = math.max(velocidadeNormal + bonus(jogador, "BonusVelocidade"), 0)
+	humanoid.UseJumpPower = true
+	humanoid.JumpPower = math.max(puloNormal + bonus(jogador, "BonusPulo"), 0)
+
+	-- vida máxima (se estava com a vida cheia, continua cheia)
+	local vidaNova = math.max(vidaNormal + bonus(jogador, "BonusVida"), 1)
+	if humanoid.MaxHealth ~= vidaNova then
+		local estavaCheia = humanoid.Health >= humanoid.MaxHealth
+		humanoid.MaxHealth = vidaNova
+		if estavaCheia or humanoid.Health > vidaNova then
+			humanoid.Health = vidaNova
+		end
+	end
+
+	-- gravidade, invisibilidade e rastro
+	mudarGravidade(jogador, raiz)
+	mudarVisibilidade(personagem, humanoid, bonus(jogador, "BonusInvisivel") > 0)
+	mudarRastro(jogador, raiz)
+end
+
+-- prepara o personagem novo: melhorias e vidas extras
+local function prepararPersonagem(jogador, personagem)
+	local humanoid = personagem:WaitForChild("Humanoid")
+	personagem:WaitForChild("HumanoidRootPart")
+	atualizar(jogador)
+
+	-- vida extra: em vez de morrer, volta com parte da vida
+	humanoid.HealthChanged:Connect(function(vida)
+		if vida <= 0 and bonus(jogador, "VidasExtras") > 0 then
+			jogador:SetAttribute("VidasExtras", bonus(jogador, "VidasExtras") - 1)
+			humanoid.Health = humanoid.MaxHealth * vidaAoReviver
+			print(jogador.Name .. " usou uma vida extra! Restam " .. bonus(jogador, "VidasExtras"))
+		end
+	end)
+end
+
+-- liga tudo para um jogador
+local function jogadorEntrou(jogador)
+	jogador.CharacterAdded:Connect(function(personagem)
+		prepararPersonagem(jogador, personagem)
+	end)
+
+	-- depois que a roupa e os acessórios carregam, ajusta de novo
+	jogador.CharacterAppearanceLoaded:Connect(function()
+		atualizar(jogador)
+	end)
+
+	-- quando um botão muda alguma melhoria, atualiza o personagem
+	jogador.AttributeChanged:Connect(function()
+		atualizar(jogador)
+	end)
+
+	if jogador.Character then
+		prepararPersonagem(jogador, jogador.Character)
+	end
+end
+
+-- ========================================
+-- QUANDO O JOGO COMEÇA
+-- ========================================
+Players.PlayerAdded:Connect(jogadorEntrou)
+for _, jogador in ipairs(Players:GetPlayers()) do
+	jogadorEntrou(jogador)
+end
+
+-- a cada segundo: regeneração e ímã de dinheiro
+local tempoDoIma = 0
+while true do
+	task.wait(1)
+	tempoDoIma = tempoDoIma + 1
+
+	for _, jogador in ipairs(Players:GetPlayers()) do
+		-- regeneração
+		local personagem = jogador.Character
+		local humanoid = personagem and personagem:FindFirstChildOfClass("Humanoid")
+		local regeneracao = bonus(jogador, "BonusRegeneracao")
+		if humanoid and humanoid.Health > 0 and regeneracao > 0 then
+			humanoid.Health = math.min(humanoid.Health + regeneracao, humanoid.MaxHealth)
+		end
+
+		-- ímã: leva o dinheiro do armazém para o jogador
+		if bonus(jogador, "BonusIma") > 0 and tempoDoIma >= intervaloDoIma then
+			local tycoon = Economia.tycoonDoJogador(jogador)
+			if tycoon then
+				Economia.coletarParaJogador(tycoon, jogador)
+			end
+		end
+	end
+
+	if tempoDoIma >= intervaloDoIma then
+		tempoDoIma = 0
+	end
+end
+]==]
+
+codigos.efeitosLocais = [==[
+-- ========================================
+-- SCRIPT: EFEITOS LOCAIS
+-- Efeitos que precisam rodar no computador do jogador:
+-- pulo duplo e proteção da vida extra.
+-- Local: StarterPlayer > StarterCharacterScripts (LocalScript)
+-- ========================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local jogador = Players.LocalPlayer                      -- o jogador deste computador
+local humanoid = script.Parent:WaitForChild("Humanoid")  -- o boneco do jogador
+
+-- ========================================
+-- CONFIGURAÇÕES
+-- ========================================
+local tempoAntesDoPuloNoAr = 0.2  -- segundos no ar antes de poder pular de novo
+
+-- ========================================
+-- VARIÁVEIS DE CONTROLE
+-- ========================================
+local podePularNoAr = false  -- se já pode dar o próximo pulo no ar
+local pulosUsados = 0        -- pulos no ar desde que saiu do chão
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- vida extra: enquanto o jogador tiver vidas extras, o boneco não pode morrer
+-- (o script EfeitosDoJogador devolve a vida dele)
+local function protegerVidaExtra()
+	local temVidaExtra = (jogador:GetAttribute("VidasExtras") or 0) > 0
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, not temVidaExtra)
+end
+
+-- controla quando o jogador pode pular no ar
+local function mudouEstado(_, estado)
+	if estado == Enum.HumanoidStateType.Landed then
+		podePularNoAr = false
+		pulosUsados = 0
+	elseif estado == Enum.HumanoidStateType.Freefall then
+		task.wait(tempoAntesDoPuloNoAr)
+		podePularNoAr = true
+	end
+end
+
+-- pula de novo quando o jogador aperta pular no ar
+local function pedirPulo()
+	if not podePularNoAr then return end
+	if humanoid:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+
+	local pulosExtras = jogador:GetAttribute("BonusPulosExtras") or 0
+	if pulosUsados >= pulosExtras then return end
+
+	podePularNoAr = false
+	pulosUsados = pulosUsados + 1
+	humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+end
+
+-- ========================================
+-- QUANDO O PERSONAGEM NASCE
+-- ========================================
+humanoid.StateChanged:Connect(mudouEstado)
+UserInputService.JumpRequest:Connect(pedirPulo)
+
+protegerVidaExtra()
+jogador:GetAttributeChangedSignal("VidasExtras"):Connect(protegerVidaExtra)
+]==]
+
+-- qual código troca cada script (pelo título que está no começo dele)
+local trocas = {
+	{ titulo = "SCRIPT: DESTINO FINAL", codigo = codigos.destino },
+	{ titulo = "SCRIPT: GERADOR (DROPPER)", codigo = codigos.gerador },
+	{ titulo = "SCRIPT: PORTA LASER", codigo = codigos.laser },
+	{ titulo = "SCRIPT: BOTÃO DE EFEITO", codigo = codigos.botao },
+	{ titulo = "SCRIPT: BONECO DE TREINO", codigo = codigos.boneco },
+	{ titulo = "SCRIPT: EFEITOS DO JOGADOR", codigo = codigos.efeitosJogador },
+	{ titulo = "SCRIPT: EFEITOS LOCAIS", codigo = codigos.efeitosLocais },
+}
+
+-- lugares do projeto onde os scripts ficam
+local lugares = { "Workspace", "ServerScriptService", "ServerStorage", "ReplicatedStorage", "StarterGui", "StarterPack", "StarterPlayer" }
+
+-- troca o código, mas mantém os valores das configurações que já existiam
+local function juntar(novo, antigo)
+	local valores = {}
+	for linha in (antigo .. "\n"):gmatch("(.-)\n") do
+		local nome = linha:match("^local ([%w_]+) = .-%-%-")
+		if nome and not valores[nome] then
+			valores[nome] = linha
+		end
+	end
+
+	local linhas = {}
+	for linha in (novo .. "\n"):gmatch("(.-)\n") do
+		local nome = linha:match("^local ([%w_]+) = .-%-%-")
+		if nome and valores[nome] then
+			linha = valores[nome]
+		end
+		table.insert(linhas, linha)
+	end
+	return table.concat(linhas, "\n")
+end
+
+-- devolve o código de um script (ou nil se não der para ler)
+local function lerCodigo(objeto)
+	local ok, codigo = pcall(function()
+		return objeto.Source
+	end)
+	return ok and codigo or nil
+end
+
+-- 1) atualiza os scripts que já existem
+local atualizados = 0
+for _, nomeDoLugar in ipairs(lugares) do
+	local lugar = game:GetService(nomeDoLugar)
+	for _, objeto in ipairs(lugar:GetDescendants()) do
+		if objeto:IsA("LuaSourceContainer") and not objeto:FindFirstAncestorOfClass("Tool") then
+			local codigo = lerCodigo(objeto)
+			if codigo then
+				for _, troca in ipairs(trocas) do
+					if codigo:find(troca.titulo, 1, true) then
+						local novo = juntar(troca.codigo, codigo)
+						if novo ~= codigo then
+							objeto.Source = novo
+							atualizados = atualizados + 1
+							print("atualizado: " .. objeto:GetFullName())
+						end
+						break
+					end
+				end
+			end
+		end
+	end
+end
+
+-- 2) armas: toda Tool fica com o ScriptAtaque novo, seja qual for o nome dela
+
+-- arredonda um ângulo para graus inteiros
+local function graus(angulo)
+	return math.floor(math.deg(angulo) + 0.5)
+end
+
+-- peças que o script antigo usava (pelo nome dentro de WaitForChild)
+local function pecasDoScriptAntigo(ferramenta, codigo)
+	local nomes = {}
+	for nome in codigo:gmatch('WaitForChild%("([^"]+)"%)') do
+		local peca = ferramenta:FindFirstChild(nome, true)
+		if peca and peca:IsA("BasePart") and not table.find(nomes, nome) then
+			table.insert(nomes, nome)
+		end
+	end
+	return nomes
+end
+
+-- monta o ScriptAtaque novo a partir de um script antigo (de qualquer tipo)
+local function codigoParaArma(ferramenta, antigo)
+	local novo = juntar(codigos.ataque, antigo)
+	if antigo:find("SCRIPT: FERRAMENTA DE ATAQUE", 1, true) then
+		return novo
+	end
+
+	-- velocidade de ataque a partir do tempo entre golpes antigo
+	local tempo = tonumber(antigo:match("local tempoEntreGolpes = ([%d%.]+)"))
+	if tempo and tempo > 0 then
+		local velocidade = math.floor(100 / tempo + 0.5) / 100
+		novo = novo:gsub("local velocidadeDeAtaque = [%d%.]+", "local velocidadeDeAtaque = " .. velocidade, 1)
+	end
+
+	-- as mesmas peças que davam dano no script antigo
+	local nomes = pecasDoScriptAntigo(ferramenta, antigo)
+	if #nomes > 0 then
+		novo = novo:gsub("local partesQueDaoDano = {}", 'local partesQueDaoDano = {"' .. table.concat(nomes, '", "') .. '"}', 1)
+	end
+
+	-- a mesma rotação que a arma já tinha na mão
+	local x, y, z = ferramenta.Grip:ToEulerAnglesXYZ()
+	novo = novo:gsub("local rotacaoX = %-?[%d%.]+", "local rotacaoX = " .. graus(x), 1)
+	novo = novo:gsub("local rotacaoY = %-?[%d%.]+", "local rotacaoY = " .. graus(y), 1)
+	novo = novo:gsub("local rotacaoZ = %-?[%d%.]+", "local rotacaoZ = " .. graus(z), 1)
+	return novo
+end
+
+-- desliga os outros scripts da arma e guarda na pasta ScriptsAntigos
+local function guardarScriptsAntigos(ferramenta, manter)
+	local pasta = ferramenta:FindFirstChild("ScriptsAntigos")
+	for _, objeto in ipairs(ferramenta:GetDescendants()) do
+		if objeto:IsA("LuaSourceContainer") and objeto ~= manter and not (pasta and objeto:IsDescendantOf(pasta)) then
+			if objeto:IsA("BaseScript") then
+				objeto.Enabled = false
+			end
+			if not objeto.Parent:IsA("LuaSourceContainer") then
+				if not pasta then
+					pasta = Instance.new("Folder")
+					pasta.Name = "ScriptsAntigos"
+					pasta.Parent = ferramenta
+				end
+				objeto.Parent = pasta
+				print("   guardado e desligado: " .. objeto.Name)
+			end
+		end
+	end
+end
+
+local armas = 0
+for _, nomeDoLugar in ipairs(lugares) do
+	for _, ferramenta in ipairs(game:GetService(nomeDoLugar):GetDescendants()) do
+		if ferramenta:IsA("Tool") then
+			if not ferramenta:FindFirstChild("Handle") then
+				warn("sem Handle, não atualizada: " .. ferramenta:GetFullName())
+			else
+				-- o script que vai virar o ScriptAtaque: o de ataque, ou o primeiro Script da arma
+				local pasta = ferramenta:FindFirstChild("ScriptsAntigos")
+				local escolhido = nil
+				for _, objeto in ipairs(ferramenta:GetDescendants()) do
+					if objeto:IsA("Script") and not (pasta and objeto:IsDescendantOf(pasta)) then
+						local codigo = lerCodigo(objeto) or ""
+						if codigo:find("SCRIPT: FERRAMENTA DE ATAQUE", 1, true) then
+							escolhido = objeto
+							break
+						elseif not escolhido then
+							escolhido = objeto
+						end
+					end
+				end
+
+				local antigo = escolhido and lerCodigo(escolhido) or ""
+				local novo = codigoParaArma(ferramenta, antigo)
+				local scriptAtaque
+
+				if antigo:find("SCRIPT: FERRAMENTA DE ATAQUE", 1, true) then
+					-- já é o script de ataque: só troca o código
+					scriptAtaque = escolhido
+					if antigo ~= novo or scriptAtaque.Parent ~= ferramenta then
+						scriptAtaque.Source = novo
+						scriptAtaque.Parent = ferramenta
+						print("arma atualizada: " .. ferramenta:GetFullName())
+						armas = armas + 1
+					end
+				else
+					-- script de outro tipo (ou nenhum): cria o ScriptAtaque
+					scriptAtaque = Instance.new("Script")
+					scriptAtaque.Name = "ScriptAtaque"
+					scriptAtaque.Source = novo
+					scriptAtaque.Parent = ferramenta
+					print("arma atualizada: " .. ferramenta:GetFullName())
+					armas = armas + 1
+				end
+				guardarScriptsAntigos(ferramenta, scriptAtaque)
+			end
+		end
+	end
+end
+
+-- 3) cria os scripts que ainda não existem
+local function criar(classe, nome, pai, codigo)
+	if not pai:FindFirstChild(nome) then
+		local novo = Instance.new(classe)
+		novo.Name = nome
+		novo.Source = codigo
+		novo.Parent = pai
+		print("criado: " .. novo:GetFullName())
+	end
+end
+criar("Script", "EfeitosDoJogador", ServerScriptService, codigos.efeitosJogador)
+criar("LocalScript", "EfeitosLocais", StarterPlayer.StarterCharacterScripts, codigos.efeitosLocais)
+
+-- 4) o PuloDuplo antigo foi trocado pelo EfeitosLocais
+local puloAntigo = StarterPlayer.StarterCharacterScripts:FindFirstChild("PuloDuplo")
+if puloAntigo then
+	puloAntigo:Destroy()
+	print("apagado: PuloDuplo antigo (agora fica no EfeitosLocais)")
+end
+
+print("Pronto! Scripts atualizados: " .. atualizados .. ", armas atualizadas: " .. armas .. ". Salve o projeto (Ctrl+S).")
