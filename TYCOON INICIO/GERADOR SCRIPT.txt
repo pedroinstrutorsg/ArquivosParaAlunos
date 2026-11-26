@@ -5,24 +5,38 @@
 -- ========================================
 
 local ServerStorage = game:GetService("ServerStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Players = game:GetService("Players")
+local Economia = require(ServerScriptService.Economia)
 
 -- a própria peça do gerador
 local gerador = script.Parent
+local tycoon = Economia.acharTycoon(gerador)  -- a base onde o gerador está
 
 -- ========================================
 -- CONFIGURAÇÕES DO GERADOR
 -- ========================================
 local tipoDeBloco = "BlocoComum"  -- nome do molde dentro de ServerStorage.Blocos
 local intervaloCriacao = 3        -- segundos entre cada bloco
+local blocoDaSorte = "BlocoRaro"  -- bloco que pode sair com a melhoria de sorte do dono
 
 -- pega o molde do bloco escolhido
 local molde = ServerStorage.Blocos:WaitForChild(tipoDeBloco)
+local moldeDaSorte = ServerStorage.Blocos:FindFirstChild(blocoDaSorte)
 
 -- ========================================
 -- FUNÇÃO: cria um bloco novo embaixo do gerador
 -- ========================================
 local function criarBloco()
-	local bloco = molde:Clone() -- faz uma cópia do molde
+	-- sorte do dono: chance de sair o bloco da sorte
+	local escolhido = molde
+	local dono = tycoon and Players:GetPlayerByUserId(tycoon:GetAttribute("Dono") or 0)
+	local sorte = dono and dono:GetAttribute("BonusSorte") or 0
+	if moldeDaSorte and math.random(1, 100) <= sorte then
+		escolhido = moldeDaSorte
+	end
+
+	local bloco = escolhido:Clone() -- faz uma cópia do molde
 
 	-- posiciona logo abaixo do gerador
 	local distancia = gerador.Size.Y / 2 + bloco.Size.Y / 2 + 0.5
