@@ -1,0 +1,67 @@
+-- ========================================
+-- SCRIPT: EFEITOS LOCAIS
+-- Efeitos que precisam rodar no computador do jogador:
+-- pulo duplo e proteção da vida extra.
+-- Local: StarterPlayer > StarterCharacterScripts (LocalScript)
+-- ========================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local jogador = Players.LocalPlayer                      -- o jogador deste computador
+local humanoid = script.Parent:WaitForChild("Humanoid")  -- o boneco do jogador
+
+-- ========================================
+-- CONFIGURAÇÕES
+-- ========================================
+local tempoAntesDoPuloNoAr = 0.2  -- segundos no ar antes de poder pular de novo
+
+-- ========================================
+-- VARIÁVEIS DE CONTROLE
+-- ========================================
+local podePularNoAr = false  -- se já pode dar o próximo pulo no ar
+local pulosUsados = 0        -- pulos no ar desde que saiu do chão
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- vida extra: enquanto o jogador tiver vidas extras, o boneco não pode morrer
+-- (o script EfeitosDoJogador devolve a vida dele)
+local function protegerVidaExtra()
+	local temVidaExtra = (jogador:GetAttribute("VidasExtras") or 0) > 0
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, not temVidaExtra)
+end
+
+-- controla quando o jogador pode pular no ar
+local function mudouEstado(_, estado)
+	if estado == Enum.HumanoidStateType.Landed then
+		podePularNoAr = false
+		pulosUsados = 0
+	elseif estado == Enum.HumanoidStateType.Freefall then
+		task.wait(tempoAntesDoPuloNoAr)
+		podePularNoAr = true
+	end
+end
+
+-- pula de novo quando o jogador aperta pular no ar
+local function pedirPulo()
+	if not podePularNoAr then return end
+	if humanoid:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+
+	local pulosExtras = jogador:GetAttribute("BonusPulosExtras") or 0
+	if pulosUsados >= pulosExtras then return end
+
+	podePularNoAr = false
+	pulosUsados = pulosUsados + 1
+	humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+end
+
+-- ========================================
+-- QUANDO O PERSONAGEM NASCE
+-- ========================================
+humanoid.StateChanged:Connect(mudouEstado)
+UserInputService.JumpRequest:Connect(pedirPulo)
+
+protegerVidaExtra()
+jogador:GetAttributeChangedSignal("VidasExtras"):Connect(protegerVidaExtra)
