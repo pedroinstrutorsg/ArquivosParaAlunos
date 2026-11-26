@@ -1,0 +1,211 @@
+-- ========================================
+-- SCRIPT: BOTÃO DE EFEITO
+-- Dá melhorias ao jogador que toca no botão.
+-- Local: dentro da peça do botão
+-- ========================================
+
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Economia = require(ServerScriptService.Economia)
+
+local botao = script.Parent  -- a peça do botão
+
+-- ========================================
+-- CONFIGURAÇÕES DO BOTÃO
+-- ========================================
+local nomeDoEfeito = "Efeito"    -- nome que aparece em cima do botão
+local descricao = ""             -- frase curta embaixo do nome ("" = sem frase)
+local preco = 0                  -- quanto custa (0 = grátis, e o preço não aparece)
+local duracao = 0                -- segundos que o efeito dura (0 = até o jogador sair do jogo)
+local cooldown = 10              -- segundos de espera depois de pegar, até poder pegar de novo
+local acumulativo = true         -- true: pegar de novo soma mais um efeito igual; false: só um de cada vez
+local maximoDeAcumulos = 0       -- até quantos podem somar quando é acumulativo (0 = sem limite)
+local corDoTexto = Color3.fromRGB(255, 255, 255)  -- cor do texto em cima do botão
+
+-- ========================================
+-- MELHORIAS DO JOGADOR (0 ou false = não muda; número negativo diminui)
+-- ========================================
+local tamanho = 0                -- tamanho do jogador (0.5 = 50% maior, -0.3 = 30% menor)
+local velocidade = 0             -- soma na velocidade de andar (normal = 16)
+local pulo = 0                   -- soma na força do pulo (normal = 50)
+local vidaMaxima = 0             -- soma na vida máxima (normal = 100)
+local vidasExtras = 0            -- vidas extras: em vez de morrer, o jogador volta com metade da vida
+local regeneracao = 0            -- vida que o jogador recupera a cada segundo
+local defesa = 0                 -- porcentagem de dano a menos que o jogador recebe (20 = 20% a menos)
+local espinhos = 0               -- porcentagem do dano recebido que volta para quem bateu
+local gravidadeBaixa = 0         -- porcentagem de gravidade a menos (50 = cai e pula como na Lua)
+local pulosExtras = 0            -- pulos a mais no ar (1 = pulo duplo)
+local invisivel = false          -- true: o jogador fica invisível
+local imuneAoLaser = false       -- true: o laser das outras bases não mata o jogador
+local rastro = false             -- true: deixa um rastro brilhante atrás do jogador
+
+-- ========================================
+-- MELHORIAS DAS ARMAS (somam nas configurações de qualquer arma que o jogador usar)
+-- ========================================
+local dano = 0                   -- soma no dano de cada golpe
+local velocidadeDeAtaque = 0     -- soma nos golpes por segundo
+local durabilidade = 0           -- soma na durabilidade das armas que o jogador pegar
+local forcaDoEmpurrao = 0        -- soma na força do empurrão
+local chanceDeCritico = 0        -- soma na chance de golpe crítico (em %)
+local multiplicadorCritico = 0   -- soma no multiplicador do golpe crítico
+local rouboDeVida = 0            -- porcentagem do dano dado que volta como vida para quem bateu
+local veneno = 0                 -- vida que o golpe tira a cada segundo depois de acertar
+local tempoDeVeneno = 0          -- quantos segundos o veneno dura
+
+-- ========================================
+-- MELHORIAS DA BASE DO JOGADOR
+-- ========================================
+local dinheiroExtra = 0          -- porcentagem a mais no valor dos blocos vendidos (100 = dobro)
+local ima = false                -- true: o dinheiro do armazém vai sozinho para o jogador
+local sorte = 0                  -- chance (em %) de o gerador soltar um bloco raro
+
+-- ========================================
+-- VARIÁVEIS DE CONTROLE
+-- ========================================
+local ativos = {}    -- quantos deste efeito cada jogador tem agora
+local esperando = {} -- jogadores esperando o cooldown acabar
+
+-- transforma true/false em 1/0 para poder somar
+local function numero(valor)
+	if valor == true then
+		return 1
+	elseif valor == false then
+		return 0
+	end
+	return valor
+end
+
+-- cada melhoria e o nome em que ela fica guardada no jogador
+local melhorias = {
+	BonusTamanho = numero(tamanho),
+	BonusVelocidade = numero(velocidade),
+	BonusPulo = numero(pulo),
+	BonusVida = numero(vidaMaxima),
+	VidasExtras = numero(vidasExtras),
+	BonusRegeneracao = numero(regeneracao),
+	BonusDefesa = numero(defesa),
+	BonusEspinhos = numero(espinhos),
+	BonusGravidade = numero(gravidadeBaixa),
+	BonusPulosExtras = numero(pulosExtras),
+	BonusInvisivel = numero(invisivel),
+	BonusImuneAoLaser = numero(imuneAoLaser),
+	BonusRastro = numero(rastro),
+	BonusDano = numero(dano),
+	BonusVelocidadeDeAtaque = numero(velocidadeDeAtaque),
+	BonusDurabilidade = numero(durabilidade),
+	BonusEmpurrao = numero(forcaDoEmpurrao),
+	BonusChanceDeCritico = numero(chanceDeCritico),
+	BonusMultiplicadorCritico = numero(multiplicadorCritico),
+	BonusRouboDeVida = numero(rouboDeVida),
+	BonusVeneno = numero(veneno),
+	BonusTempoDeVeneno = numero(tempoDeVeneno),
+	BonusDinheiro = numero(dinheiroExtra),
+	BonusIma = numero(ima),
+	BonusSorte = numero(sorte),
+}
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- cria o texto com o nome, a frase e o preço em cima do botão
+local function criarTexto()
+	local placa = Instance.new("BillboardGui")
+	placa.Name = "TextoEfeito"
+	placa.Size = UDim2.new(0, 160, 0, 60)
+	placa.StudsOffset = Vector3.new(0, 3, 0)
+	placa.MaxDistance = 50
+	placa.Parent = botao
+
+	local texto = Instance.new("TextLabel")
+	texto.Size = UDim2.new(1, 0, 1, 0)
+	texto.BackgroundTransparency = 1
+	texto.TextScaled = true
+	texto.Font = Enum.Font.GothamBold
+	texto.TextColor3 = corDoTexto
+	texto.TextStrokeTransparency = 0
+	texto.Parent = placa
+
+	local linhas = { nomeDoEfeito }
+	if descricao ~= "" then
+		table.insert(linhas, descricao)
+	end
+	if preco > 0 then
+		table.insert(linhas, "$" .. preco)
+	end
+	texto.Text = table.concat(linhas, "\n")
+end
+
+-- soma (sinal = 1) ou tira (sinal = -1) as melhorias do jogador
+local function aplicar(jogador, sinal)
+	for nome, valor in pairs(melhorias) do
+		if valor ~= 0 then
+			local novo = (jogador:GetAttribute(nome) or 0) + valor * sinal
+			if nome == "VidasExtras" then
+				novo = math.max(novo, 0)
+			end
+			jogador:SetAttribute(nome, novo)
+		end
+	end
+end
+
+-- diz se o jogador pode pegar o efeito agora
+local function podePegar(jogador)
+	if esperando[jogador] then
+		return false
+	end
+	local quantos = ativos[jogador] or 0
+	if not acumulativo and quantos > 0 then
+		return false
+	end
+	if acumulativo and maximoDeAcumulos > 0 and quantos >= maximoDeAcumulos then
+		return false
+	end
+	return true
+end
+
+-- dá o efeito para quem tocar no botão
+local function tocar(hit)
+	local jogador = Players:GetPlayerFromCharacter(hit.Parent)
+	if not jogador or not podePegar(jogador) then return end
+
+	-- confere o dinheiro
+	local carteira = Economia.carteiras[jogador.UserId] or 0
+	if carteira < preco then
+		print(jogador.Name .. " não tem dinheiro para " .. nomeDoEfeito)
+		return
+	end
+
+	Economia.carteiras[jogador.UserId] = carteira - preco
+	ativos[jogador] = (ativos[jogador] or 0) + 1
+	aplicar(jogador, 1)
+	print(jogador.Name .. " pegou o efeito " .. nomeDoEfeito)
+
+	-- efeito com tempo: tira depois da duração
+	if duracao > 0 then
+		task.delay(duracao, function()
+			if jogador.Parent then
+				aplicar(jogador, -1)
+				ativos[jogador] = math.max((ativos[jogador] or 1) - 1, 0)
+				print("O efeito " .. nomeDoEfeito .. " de " .. jogador.Name .. " acabou")
+			end
+		end)
+	end
+
+	-- cooldown: espera antes de poder pegar de novo
+	esperando[jogador] = true
+	task.wait(cooldown)
+	esperando[jogador] = nil
+end
+
+-- ========================================
+-- QUANDO O JOGO COMEÇA
+-- ========================================
+criarTexto()
+botao.Touched:Connect(tocar)
+
+-- esquece o jogador que saiu do jogo
+Players.PlayerRemoving:Connect(function(jogador)
+	ativos[jogador] = nil
+	esperando[jogador] = nil
+end)

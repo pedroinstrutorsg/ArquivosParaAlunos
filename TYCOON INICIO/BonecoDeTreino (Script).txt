@@ -1,0 +1,152 @@
+-- ========================================
+-- SCRIPT: BONECO DE TREINO
+-- Leva dano das armas, mostra o dano em cima dele e nunca morre.
+-- Local: dentro do Model do boneco (junto com o Humanoid)
+-- ========================================
+
+local Debris = game:GetService("Debris")
+local TweenService = game:GetService("TweenService")
+
+local boneco = script.Parent                       -- o modelo do boneco
+local humanoid = boneco:WaitForChild("Humanoid")   -- a vida do boneco
+local cabeca = boneco:WaitForChild("Head")         -- onde os números aparecem
+
+-- ========================================
+-- CONFIGURAÇÕES
+-- ========================================
+local vidaDoBoneco = 1000                          -- vida máxima do boneco
+local tempoParaCurar = 3                           -- segundos sem levar golpe até a vida voltar cheia
+local tempoDoNumero = 1                            -- segundos que cada número de dano fica na tela
+local alturaDoNumero = 3                           -- quanto o número sobe enquanto some
+local tamanhoDoNumero = 1                          -- tamanho do número (1 = normal, 2 = dobro)
+local corNormal = Color3.fromRGB(255, 255, 255)    -- cor do dano normal
+local corCritico = Color3.fromRGB(255, 60, 60)     -- cor do dano crítico
+local corVeneno = Color3.fromRGB(80, 255, 80)      -- cor do dano de veneno
+local mostrarDanoTotal = true                      -- true: mostra a soma dos danos da sequência de golpes
+
+-- ========================================
+-- VARIÁVEIS DE CONTROLE
+-- ========================================
+local vidaAnterior = vidaDoBoneco  -- vida antes do último golpe
+local danoTotal = 0                -- soma dos danos desde a última cura
+local ultimoGolpe = 0              -- momento do último golpe
+local textoTotal = nil             -- texto do dano total
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- deixa o número com no máximo 1 casa depois da vírgula
+local function arredondar(valor)
+	return math.floor(valor * 10 + 0.5) / 10
+end
+
+-- cria o texto do dano total em cima da cabeça
+local function criarTotal()
+	local placa = Instance.new("BillboardGui")
+	placa.Name = "DanoTotal"
+	placa.Size = UDim2.new(0, 160, 0, 30)
+	placa.StudsOffset = Vector3.new(0, 2, 0)
+	placa.Parent = cabeca
+
+	textoTotal = Instance.new("TextLabel")
+	textoTotal.Size = UDim2.new(1, 0, 1, 0)
+	textoTotal.BackgroundTransparency = 1
+	textoTotal.TextScaled = true
+	textoTotal.Font = Enum.Font.GothamBold
+	textoTotal.TextColor3 = Color3.fromRGB(255, 220, 0)
+	textoTotal.TextStrokeTransparency = 0
+	textoTotal.Text = ""
+	textoTotal.Parent = placa
+end
+
+-- mostra um número de dano que sobe e some
+local function mostrarNumero(valor, tipo)
+	local placa = Instance.new("BillboardGui")
+	placa.Size = UDim2.new(0, 120 * tamanhoDoNumero, 0, 40 * tamanhoDoNumero)
+	placa.StudsOffset = Vector3.new(math.random(-10, 10) / 10, 3.5, 0)
+	placa.AlwaysOnTop = true
+	placa.Parent = cabeca
+
+	local texto = Instance.new("TextLabel")
+	texto.Size = UDim2.new(1, 0, 1, 0)
+	texto.BackgroundTransparency = 1
+	texto.TextScaled = true
+	texto.Font = Enum.Font.GothamBold
+	texto.TextStrokeTransparency = 0
+	texto.Parent = placa
+
+	if tipo == "Critico" then
+		texto.Text = "CRÍTICO! " .. valor
+		texto.TextColor3 = corCritico
+	elseif tipo == "Veneno" then
+		texto.Text = tostring(valor)
+		texto.TextColor3 = corVeneno
+	else
+		texto.Text = tostring(valor)
+		texto.TextColor3 = corNormal
+	end
+
+	-- sobe e fica transparente
+	local info = TweenInfo.new(tempoDoNumero)
+	TweenService:Create(placa, info, { StudsOffset = placa.StudsOffset + Vector3.new(0, alturaDoNumero, 0) }):Play()
+	TweenService:Create(texto, info, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+	Debris:AddItem(placa, tempoDoNumero)
+end
+
+-- volta a vida cheia e zera o total
+local function curar()
+	humanoid.Health = humanoid.MaxHealth
+	vidaAnterior = humanoid.Health
+	danoTotal = 0
+	if textoTotal then
+		textoTotal.Text = ""
+	end
+end
+
+-- ========================================
+-- QUANDO O JOGO COMEÇA
+-- ========================================
+
+-- marca o boneco para as armas poderem bater nele
+boneco:SetAttribute("BonecoDeTreino", true)
+
+humanoid.MaxHealth = vidaDoBoneco
+humanoid.Health = vidaDoBoneco
+humanoid.BreakJointsOnDeath = false
+humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+
+if mostrarDanoTotal then
+	criarTotal()
+end
+
+-- mostra o dano sempre que a vida diminui
+humanoid.HealthChanged:Connect(function(vida)
+	local dano = vidaAnterior - vida
+
+	if dano > 0 then
+		mostrarNumero(arredondar(dano), humanoid:GetAttribute("TipoDeDano"))
+		humanoid:SetAttribute("TipoDeDano", nil)
+
+		danoTotal = danoTotal + dano
+		if textoTotal then
+			textoTotal.Text = "Total: " .. arredondar(danoTotal)
+		end
+
+		-- cura depois de um tempo sem levar golpe
+		ultimoGolpe = ultimoGolpe + 1
+		local esteGolpe = ultimoGolpe
+		task.delay(tempoParaCurar, function()
+			if ultimoGolpe == esteGolpe then
+				curar()
+			end
+		end)
+	end
+
+	-- o boneco nunca morre
+	if humanoid.Health <= 0 then
+		humanoid.Health = humanoid.MaxHealth
+	end
+
+	vidaAnterior = humanoid.Health
+end)
