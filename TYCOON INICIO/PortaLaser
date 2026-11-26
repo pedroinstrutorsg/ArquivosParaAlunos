@@ -23,15 +23,20 @@ local comecaLigado = false                      -- estado do laser quando o jogo
 local apenasDonoUsa = true                      -- só o dono da base usa a alavanca
 local corLigado = Color3.fromRGB(0, 255, 0)     -- cor da alavanca com o laser ligado
 local corDesligado = Color3.fromRGB(255, 0, 0)  -- cor da alavanca com o laser desligado
-local transparenciaLigado = 0.3                 -- transparência do laser ligado
+local transparenciaLigado = 0.3                 -- transparência do laser ligado (0 = sólido, 1 = invisível)
 local transparenciaDesligado = 1                -- transparência do laser desligado
 local distanciaInteracao = 8                    -- distância para aparecer a tecla E
 
 -- ========================================
 -- VARIÁVEIS DE CONTROLE
 -- ========================================
-local ligado = false  -- estado atual do laser
-local lasers = {}     -- peças que são laser
+local ligado = false        -- estado atual do laser
+local lasers = {}           -- peças que são laser
+local efeitosLaser = {}     -- partículas e luzes dos lasers
+local efeitosAlavanca = {}  -- partículas e luzes da alavanca
+
+-- tipos de efeito que ligam e desligam
+local tiposDeEfeito = { "ParticleEmitter", "Light", "Beam", "Trail", "Fire", "Smoke", "Sparkles" }
 
 -- botão de interação da alavanca
 local prompt = alavanca:FindFirstChildWhichIsA("ProximityPrompt") or Instance.new("ProximityPrompt")
@@ -51,16 +56,42 @@ local function ehDono(jogador)
 	return tycoon ~= nil and Economia.ehDono(tycoon, jogador)
 end
 
+-- diz se o objeto é um efeito (partícula, luz, fogo...)
+local function ehEfeito(objeto)
+	for _, tipo in ipairs(tiposDeEfeito) do
+		if objeto:IsA(tipo) then
+			return true
+		end
+	end
+	return false
+end
+
+-- pinta um efeito da alavanca com a cor escolhida
+local function pintarEfeito(efeito, cor)
+	if efeito:IsA("Light") or efeito:IsA("Fire") or efeito:IsA("Smoke") then
+		efeito.Color = cor
+	elseif efeito:IsA("Sparkles") then
+		efeito.SparkleColor = cor
+	else
+		efeito.Color = ColorSequence.new(cor)
+	end
+end
+
 -- liga ou desliga o laser e muda a cor da alavanca
 local function definirEstado(novoEstado)
 	ligado = novoEstado
 
+	local cor = corDesligado
 	if ligado then
-		alavanca.Color = corLigado
+		cor = corLigado
 		prompt.ActionText = "Desligar laser"
 	else
-		alavanca.Color = corDesligado
 		prompt.ActionText = "Ligar laser"
+	end
+
+	alavanca.Color = cor
+	for _, efeito in ipairs(efeitosAlavanca) do
+		pintarEfeito(efeito, cor)
 	end
 
 	for _, laser in ipairs(lasers) do
@@ -69,6 +100,10 @@ local function definirEstado(novoEstado)
 		else
 			laser.Transparency = transparenciaDesligado
 		end
+	end
+
+	for _, efeito in ipairs(efeitosLaser) do
+		efeito.Enabled = ligado
 	end
 end
 
@@ -83,6 +118,9 @@ local function tocarLaser(hit)
 	local jogador = Players:GetPlayerFromCharacter(personagem)
 	if jogador and ehDono(jogador) then return end
 
+	-- quem pegou a imunidade ao laser nos botões de efeito também passa
+	if jogador and (jogador:GetAttribute("BonusImuneAoLaser") or 0) > 0 then return end
+
 	humanoid.Health = 0
 end
 
@@ -90,14 +128,20 @@ end
 -- QUANDO O JOGO COMEÇA
 -- ========================================
 
--- toda peça da pasta que não é a alavanca vira laser
+-- separa os lasers, os efeitos dos lasers e os efeitos da alavanca
 for _, objeto in ipairs(pasta:GetDescendants()) do
-	if objeto:IsA("BasePart") and objeto ~= alavanca and not objeto:IsDescendantOf(alavanca) then
+	local daAlavanca = objeto == alavanca or objeto:IsDescendantOf(alavanca)
+
+	if objeto:IsA("BasePart") and not daAlavanca then
 		objeto.Anchored = true
 		objeto.CanCollide = false
 		objeto.CanTouch = true
 		objeto.Touched:Connect(tocarLaser)
 		table.insert(lasers, objeto)
+	elseif ehEfeito(objeto) and daAlavanca then
+		table.insert(efeitosAlavanca, objeto)
+	elseif ehEfeito(objeto) then
+		table.insert(efeitosLaser, objeto)
 	end
 end
 
