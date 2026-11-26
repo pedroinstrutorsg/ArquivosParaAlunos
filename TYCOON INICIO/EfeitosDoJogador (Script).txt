@@ -1,0 +1,224 @@
+-- ========================================
+-- SCRIPT: EFEITOS DO JOGADOR
+-- Coloca no personagem as melhorias dos botões de efeito:
+-- tamanho, velocidade, pulo, vida, vidas extras, regeneração,
+-- gravidade baixa, invisibilidade, rastro e ímã de dinheiro.
+-- Local: ServerScriptService
+-- ========================================
+
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Economia = require(ServerScriptService.Economia)
+
+-- ========================================
+-- CONFIGURAÇÕES
+-- ========================================
+local velocidadeNormal = 16      -- velocidade de andar sem melhorias
+local puloNormal = 50            -- força do pulo sem melhorias
+local vidaNormal = 100           -- vida máxima sem melhorias
+local tamanhoMinimo = 0.3        -- menor tamanho que o jogador pode ficar
+local tamanhoMaximo = 4          -- maior tamanho que o jogador pode ficar
+local vidaAoReviver = 0.5        -- quanto da vida volta ao usar uma vida extra (0.5 = metade)
+local gravidadeMaxima = 90       -- maior porcentagem de gravidade a menos
+local intervaloDoIma = 1         -- segundos entre cada coleta do ímã
+local corDoRastro = Color3.fromRGB(0, 200, 255)  -- cor do rastro brilhante
+local tempoDoRastro = 0.5        -- segundos que o rastro fica no ar
+
+-- ========================================
+-- FUNÇÕES
+-- ========================================
+
+-- devolve uma melhoria guardada no jogador (0 se ele não tiver)
+local function bonus(jogador, nome)
+	return jogador:GetAttribute(nome) or 0
+end
+
+-- deixa o personagem invisível ou visível (a arma na mão continua aparecendo)
+local function mudarVisibilidade(personagem, humanoid, invisivel)
+	for _, peca in ipairs(personagem:GetDescendants()) do
+		local podeSumir = (peca:IsA("BasePart") or peca:IsA("Decal")) and peca.Name ~= "HumanoidRootPart"
+		if podeSumir and not peca:FindFirstAncestorOfClass("Tool") then
+			if invisivel then
+				if peca:GetAttribute("TransparenciaOriginal") == nil then
+					peca:SetAttribute("TransparenciaOriginal", peca.Transparency)
+				end
+				peca.Transparency = 1
+			elseif peca:GetAttribute("TransparenciaOriginal") ~= nil then
+				peca.Transparency = peca:GetAttribute("TransparenciaOriginal")
+				peca:SetAttribute("TransparenciaOriginal", nil)
+			end
+		end
+	end
+
+	if invisivel then
+		humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	else
+		humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+	end
+end
+
+-- coloca ou tira a força que diminui a gravidade do jogador
+local function mudarGravidade(jogador, raiz)
+	local porcentagem = math.clamp(bonus(jogador, "BonusGravidade"), 0, gravidadeMaxima)
+	local forca = raiz:FindFirstChild("GravidadeBaixa")
+
+	if porcentagem > 0 then
+		if not forca then
+			local anexo = Instance.new("Attachment")
+			anexo.Name = "AnexoGravidade"
+			anexo.Parent = raiz
+
+			forca = Instance.new("VectorForce")
+			forca.Name = "GravidadeBaixa"
+			forca.Attachment0 = anexo
+			forca.RelativeTo = Enum.ActuatorRelativeTo.World
+			forca.ApplyAtCenterOfMass = true
+			forca.Parent = raiz
+		end
+		forca.Force = Vector3.new(0, raiz.AssemblyMass * workspace.Gravity * porcentagem / 100, 0)
+	elseif forca then
+		forca.Attachment0:Destroy()
+		forca:Destroy()
+	end
+end
+
+-- coloca ou tira o rastro brilhante
+local function mudarRastro(jogador, raiz)
+	local rastro = raiz:FindFirstChild("Rastro")
+
+	if bonus(jogador, "BonusRastro") > 0 then
+		if not rastro then
+			local cima = Instance.new("Attachment")
+			cima.Name = "RastroCima"
+			cima.Position = Vector3.new(0, 1, 0)
+			cima.Parent = raiz
+
+			local baixo = Instance.new("Attachment")
+			baixo.Name = "RastroBaixo"
+			baixo.Position = Vector3.new(0, -1, 0)
+			baixo.Parent = raiz
+
+			rastro = Instance.new("Trail")
+			rastro.Name = "Rastro"
+			rastro.Attachment0 = cima
+			rastro.Attachment1 = baixo
+			rastro.Color = ColorSequence.new(corDoRastro)
+			rastro.LightEmission = 1
+			rastro.Lifetime = tempoDoRastro
+			rastro.Transparency = NumberSequence.new(0.2, 1)
+			rastro.Parent = raiz
+		end
+	elseif rastro then
+		rastro.Attachment0:Destroy()
+		rastro.Attachment1:Destroy()
+		rastro:Destroy()
+	end
+end
+
+-- coloca todas as melhorias no personagem
+local function atualizar(jogador)
+	local personagem = jogador.Character
+	local humanoid = personagem and personagem:FindFirstChildOfClass("Humanoid")
+	local raiz = personagem and personagem:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not raiz or humanoid.Health <= 0 then return end
+
+	-- tamanho
+	local escala = math.clamp(1 + bonus(jogador, "BonusTamanho"), tamanhoMinimo, tamanhoMaximo)
+	if math.abs(personagem:GetScale() - escala) > 0.01 then
+		personagem:ScaleTo(escala)
+	end
+
+	-- velocidade e pulo
+	humanoid.WalkSpeed = math.max(velocidadeNormal + bonus(jogador, "BonusVelocidade"), 0)
+	humanoid.UseJumpPower = true
+	humanoid.JumpPower = math.max(puloNormal + bonus(jogador, "BonusPulo"), 0)
+
+	-- vida máxima (se estava com a vida cheia, continua cheia)
+	local vidaNova = math.max(vidaNormal + bonus(jogador, "BonusVida"), 1)
+	if humanoid.MaxHealth ~= vidaNova then
+		local estavaCheia = humanoid.Health >= humanoid.MaxHealth
+		humanoid.MaxHealth = vidaNova
+		if estavaCheia or humanoid.Health > vidaNova then
+			humanoid.Health = vidaNova
+		end
+	end
+
+	-- gravidade, invisibilidade e rastro
+	mudarGravidade(jogador, raiz)
+	mudarVisibilidade(personagem, humanoid, bonus(jogador, "BonusInvisivel") > 0)
+	mudarRastro(jogador, raiz)
+end
+
+-- prepara o personagem novo: melhorias e vidas extras
+local function prepararPersonagem(jogador, personagem)
+	local humanoid = personagem:WaitForChild("Humanoid")
+	personagem:WaitForChild("HumanoidRootPart")
+	atualizar(jogador)
+
+	-- vida extra: em vez de morrer, volta com parte da vida
+	humanoid.HealthChanged:Connect(function(vida)
+		if vida <= 0 and bonus(jogador, "VidasExtras") > 0 then
+			jogador:SetAttribute("VidasExtras", bonus(jogador, "VidasExtras") - 1)
+			humanoid.Health = humanoid.MaxHealth * vidaAoReviver
+			print(jogador.Name .. " usou uma vida extra! Restam " .. bonus(jogador, "VidasExtras"))
+		end
+	end)
+end
+
+-- liga tudo para um jogador
+local function jogadorEntrou(jogador)
+	jogador.CharacterAdded:Connect(function(personagem)
+		prepararPersonagem(jogador, personagem)
+	end)
+
+	-- depois que a roupa e os acessórios carregam, ajusta de novo
+	jogador.CharacterAppearanceLoaded:Connect(function()
+		atualizar(jogador)
+	end)
+
+	-- quando um botão muda alguma melhoria, atualiza o personagem
+	jogador.AttributeChanged:Connect(function()
+		atualizar(jogador)
+	end)
+
+	if jogador.Character then
+		prepararPersonagem(jogador, jogador.Character)
+	end
+end
+
+-- ========================================
+-- QUANDO O JOGO COMEÇA
+-- ========================================
+Players.PlayerAdded:Connect(jogadorEntrou)
+for _, jogador in ipairs(Players:GetPlayers()) do
+	jogadorEntrou(jogador)
+end
+
+-- a cada segundo: regeneração e ímã de dinheiro
+local tempoDoIma = 0
+while true do
+	task.wait(1)
+	tempoDoIma = tempoDoIma + 1
+
+	for _, jogador in ipairs(Players:GetPlayers()) do
+		-- regeneração
+		local personagem = jogador.Character
+		local humanoid = personagem and personagem:FindFirstChildOfClass("Humanoid")
+		local regeneracao = bonus(jogador, "BonusRegeneracao")
+		if humanoid and humanoid.Health > 0 and regeneracao > 0 then
+			humanoid.Health = math.min(humanoid.Health + regeneracao, humanoid.MaxHealth)
+		end
+
+		-- ímã: leva o dinheiro do armazém para o jogador
+		if bonus(jogador, "BonusIma") > 0 and tempoDoIma >= intervaloDoIma then
+			local tycoon = Economia.tycoonDoJogador(jogador)
+			if tycoon then
+				Economia.coletarParaJogador(tycoon, jogador)
+			end
+		end
+	end
+
+	if tempoDoIma >= intervaloDoIma then
+		tempoDoIma = 0
+	end
+end
