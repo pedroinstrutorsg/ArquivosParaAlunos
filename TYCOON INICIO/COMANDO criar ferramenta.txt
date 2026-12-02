@@ -36,13 +36,6 @@ local rotacaoZ = 0           -- giro da ferramenta na mão no eixo Z, em graus (
 -- CONTROLE
 local atacando = false  -- se o golpe está acontecendo agora
 local atingidos = {}    -- quem já levou dano neste golpe
-local ganhouDurabilidade = false  -- se a durabilidade extra do jogador já foi somada
-
--- devolve a melhoria que o jogador que segura a arma ganhou nos botões de efeito
-local function bonus(nome)
-	local jogador = Players:GetPlayerFromCharacter(ferramenta.Parent)
-	return jogador and jogador:GetAttribute(nome) or 0
-end
 
 -- muda o tamanho, a altura e a rotação da ferramenta (só uma vez; as cópias já vêm prontas)
 if not ferramenta:GetAttribute("Preparada") then
@@ -104,13 +97,6 @@ ferramenta.Equipped:Connect(function()
 			peca.Anchored = false
 		end
 	end
-
-	-- soma a durabilidade extra do jogador (só na primeira vez que ele segura)
-	if not ganhouDurabilidade then
-		ganhouDurabilidade = true
-		durabilidade = durabilidade + bonus("BonusDurabilidade")
-		ferramenta.ToolTip = "Durabilidade: " .. durabilidade
-	end
 end)
 
 -- mostra a durabilidade ao passar o mouse na arma
@@ -128,14 +114,13 @@ ferramenta.Activated:Connect(function()
 	animacao.Value = "Slash"
 	animacao.Parent = ferramenta
 
-	task.wait(1 / math.max(velocidadeDeAtaque + bonus("BonusVelocidadeDeAtaque"), 0.1))
+	task.wait(1 / velocidadeDeAtaque)
 	atacando = false
 end)
 
 -- empurra o jogador atingido para longe de quem bateu
 local function empurrar(personagem)
-	local forca = forcaDoEmpurrao + bonus("BonusEmpurrao")
-	if forca <= 0 then return end
+	if forcaDoEmpurrao <= 0 then return end
 
 	local raiz = personagem:FindFirstChild("HumanoidRootPart")
 	local minhaRaiz = ferramenta.Parent:FindFirstChild("HumanoidRootPart")
@@ -150,28 +135,11 @@ local function empurrar(personagem)
 	local empurrao = Instance.new("LinearVelocity")
 	empurrao.Attachment0 = anexo
 	empurrao.MaxForce = math.huge
-	empurrao.VectorVelocity = direcao.Unit * forca + Vector3.new(0, forca * 0.4, 0)
+	empurrao.VectorVelocity = direcao.Unit * forcaDoEmpurrao + Vector3.new(0, forcaDoEmpurrao * 0.4, 0)
 	empurrao.Parent = raiz
 
 	Debris:AddItem(empurrao, 0.2)
 	Debris:AddItem(anexo, 0.2)
-end
-
--- veneno: tira vida do atingido a cada segundo, por alguns segundos
-local function envenenar(humanoid)
-	local venenoPorSegundo = bonus("BonusVeneno")
-	local tempo = bonus("BonusTempoDeVeneno")
-	if venenoPorSegundo <= 0 or tempo <= 0 then return end
-
-	task.spawn(function()
-		for _ = 1, math.floor(tempo) do
-			task.wait(1)
-			if humanoid.Parent and humanoid.Health > 0 then
-				humanoid:SetAttribute("TipoDeDano", "Veneno")
-				humanoid:TakeDamage(venenoPorSegundo)
-			end
-		end
-	end)
 end
 
 -- dá dano quando uma parte de dano encosta em outro jogador
@@ -183,55 +151,22 @@ local function toque(hit)
 	local atingido = Players:GetPlayerFromCharacter(personagem)       -- jogador que levou o golpe
 	local dono = Players:GetPlayerFromCharacter(ferramenta.Parent)    -- jogador que segura a ferramenta
 
-	local ehBoneco = personagem and personagem:GetAttribute("BonecoDeTreino")  -- se acertou um boneco de treino
-
-	-- alvo: outro jogador ou um boneco de treino
-	if humanoid and personagem ~= ferramenta.Parent and ((atingido and atingido ~= dono) or ehBoneco) and not atingidos[humanoid] then
+	if humanoid and atingido and atingido ~= dono and not atingidos[humanoid] then
 		atingidos[humanoid] = true
 		-- golpe crítico: às vezes o dano é multiplicado
-		local danoDoGolpe = dano + bonus("BonusDano")
-		local critico = math.random(1, 100) <= chanceDeCritico + bonus("BonusChanceDeCritico")
-		if critico then
-			danoDoGolpe = danoDoGolpe * (multiplicadorCritico + bonus("BonusMultiplicadorCritico"))
+		local danoDoGolpe = dano
+		if math.random(1, 100) <= chanceDeCritico then
+			danoDoGolpe = dano * multiplicadorCritico
 		end
 
-		-- defesa do jogador atingido: tira uma parte do dano (no máximo 90%)
-		if atingido then
-			local defesa = math.clamp(atingido:GetAttribute("BonusDefesa") or 0, 0, 90)
-			danoDoGolpe = danoDoGolpe * (1 - defesa / 100)
-		end
-
-		-- avisa o boneco de treino o tipo do golpe
-		if critico then
-			humanoid:SetAttribute("TipoDeDano", "Critico")
-		else
-			humanoid:SetAttribute("TipoDeDano", nil)
-		end
 		humanoid:TakeDamage(danoDoGolpe)
 		empurrar(personagem)
-		envenenar(humanoid)
 
-		local meuHumanoid = ferramenta.Parent:FindFirstChildOfClass("Humanoid")  -- quem está batendo
-
-		-- roubo de vida: quem bateu recupera parte do dano
-		local roubo = bonus("BonusRouboDeVida")
-		if meuHumanoid and roubo > 0 then
-			meuHumanoid.Health = math.min(meuHumanoid.Health + danoDoGolpe * roubo / 100, meuHumanoid.MaxHealth)
-		end
-
-		-- espinhos do jogador atingido: parte do dano volta para quem bateu
-		local espinhos = atingido and atingido:GetAttribute("BonusEspinhos") or 0
-		if meuHumanoid and espinhos > 0 then
-			meuHumanoid:TakeDamage(danoDoGolpe * espinhos / 100)
-		end
-
-		-- gasta a durabilidade (o boneco de treino não gasta); em 0 a arma quebra
-		if not ehBoneco then
-			durabilidade = durabilidade - 1
-			ferramenta.ToolTip = "Durabilidade: " .. durabilidade
-			if durabilidade <= 0 then
-				ferramenta:Destroy()
-			end
+		-- gasta a durabilidade; em 0 a arma quebra
+		durabilidade = durabilidade - 1
+		ferramenta.ToolTip = "Durabilidade: " .. durabilidade
+		if durabilidade <= 0 then
+			ferramenta:Destroy()
 		end
 	end
 end
